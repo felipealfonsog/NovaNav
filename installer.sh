@@ -1,229 +1,513 @@
-#!/bin/bash
+
+#!/usr/bin/env bash
+
+set -e
+set -o pipefail
+
+# NovaNav Browser Installer
+# Licensed under BSD 3-Clause
+
+PKGVER="0.1.11"
+PKGNAME="novanav"
+
+BIN_DIR="/usr/local/bin"
+ICON_DIR="/usr/share/pixmaps"
+DESKTOP_DIR="/usr/share/applications"
+
+PYTHON_BIN="python3"
+WORK_DIR=""
 
 welcome() {
     echo "
-    ╔═══════════════════════════════════════╗
-    ║                                       ║
-    ║   ~ NovaNav Browser ~                 ║
-    ║   Developed with ❤️ by                ║
-    ║   Felipe Alfonso González L.          ║
-    ║   Computer Science Engineer           ║
-    ║   Chile                               ║
-    ║                                       ║
-    ║   Contact: f.alfonso@res-ear.ch       ║
-    ║   Licensed under BSD 3-clause         ║
-    ║   GitHub: github.com/felipealfonsog   ║
-    ║                                       ║
-    ╚═══════════════════════════════════════╝
+    ╔════════════════════════════════════════════╗
+    ║                                            ║
+    ║   ~ NovaNav Browser ~                      ║
+    ║                                            ║
+    ║   Developed with ❤️ by                     ║
+    ║   Felipe Alfonso González L.               ║
+    ║   Computer Science Engineer                ║
+    ║   Chile                                    ║
+    ║                                            ║
+    ║   Contact: f.alfonso@res-ear.ch             ║
+    ║   Licensed under BSD 3-Clause              ║
+    ║   GitHub: github.com/felipealfonsog         ║
+    ║                                            ║
+    ╚════════════════════════════════════════════╝
     "
-    echo "Welcome to the NovaNav Browser (C++ version) - Bash installer!"
-    echo "---------------------------------------------------------------------"
+
+    echo "Welcome to the NovaNav Browser - Bash Installer!"
+    echo "------------------------------------------------------------"
+}
+
+info() {
+    printf '\033[1;34m[INFO]\033[0m %s\n' "$*"
+}
+
+success() {
+    printf '\033[1;32m[OK]\033[0m %s\n' "$*"
+}
+
+warning() {
+    printf '\033[1;33m[WARNING]\033[0m %s\n' "$*"
+}
+
+error() {
+    printf '\033[1;31m[ERROR]\033[0m %s\n' "$*" >&2
+}
+
+check_root() {
+    if [[ "$EUID" -eq 0 ]]; then
+        error "Do not run this installer as root."
+        error "The installer will request sudo privileges when needed."
+        exit 1
+    fi
 }
 
 check_execute_permission() {
     if [[ ! -x "$0" ]]; then
-        echo "Error: The installer script does not have execute permission."
-        echo "Do you want to grant it?"
-        select yn in "Yes" "No"; do
-            case $yn in
-                Yes)
-                    chmod +x "$0"
-                    exec "$0" "$@"
-                    ;;
-                No)
-                    echo "Exiting program."
-                    exit 1
-                    ;;
-                *)
-                    echo "Invalid option. Please choose a valid option."
-                    ;;
-            esac
-        done
+        warning "The installer does not have execute permission."
+
+        read -r -p "Grant execute permission? [Y/n]: " answer
+
+        case "${answer:-Y}" in
+            [Yy]|[Yy][Ee][Ss])
+                chmod +x "$0"
+                ;;
+            *)
+                error "Installation cancelled."
+                exit 1
+                ;;
+        esac
     fi
 }
 
 check_homebrew_installation_macOS() {
-    if ! command -v brew &> /dev/null; then
-        echo "Homebrew is not installed on macOS. Do you want to install it?"
-        select yn in "Yes" "No"; do
-            case $yn in
-                Yes)
-                    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-                    if ! command -v brew &> /dev/null; then
-                        echo "Error: Homebrew installation failed."
-                        exit 1
-                    fi
-                    break
-                    ;;
-                No)
-                    echo "Exiting program."
-                    exit 1
-                    ;;
-                *)
-                    echo "Invalid option. Please choose a valid option."
-                    ;;
-            esac
-        done
+    if command -v brew &>/dev/null; then
+        return 0
     fi
+
+    warning "Homebrew is not installed."
+
+    read -r -p "Install Homebrew? [Y/n]: " answer
+
+    case "${answer:-Y}" in
+        [Yy]|[Yy][Ee][Ss])
+            /bin/bash -c "$(curl -fsSL \
+                https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+
+            if [[ -x /opt/homebrew/bin/brew ]]; then
+                eval "$(/opt/homebrew/bin/brew shellenv)"
+            elif [[ -x /usr/local/bin/brew ]]; then
+                eval "$(/usr/local/bin/brew shellenv)"
+            fi
+
+            if ! command -v brew &>/dev/null; then
+                error "Homebrew installation failed."
+                exit 1
+            fi
+            ;;
+        *)
+            error "Installation cancelled."
+            exit 1
+            ;;
+    esac
 }
 
-check_homebrew_installation_linux() {
-    if ! command -v brew &> /dev/null; then
-        echo "Homebrew/Linuxbrew is not installed on Linux. Do you want to install it?"
-        select yn in "Yes" "No"; do
-            case $yn in
-                Yes)
-                    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-                    if ! command -v brew &> /dev/null; then
-                        echo "Error: Homebrew/Linuxbrew installation failed."
-                        exit 1
-                    fi
-                    break
-                    ;;
-                No)
-                    echo "Exiting program."
-                    exit 1
-                    ;;
-                *)
-                    echo "Invalid option. Please choose a valid option."
-                    ;;
-            esac
-        done
+# ------------------------------------------------------------
+# Arch Linux / BlackArch libvpx ABI compatibility fix
+# ------------------------------------------------------------
+
+fix_libvpx_arch() {
+    local qt_library="/usr/lib/libQt5WebEngineCore.so.5"
+    local aur_helper=""
+    local compatibility_package="libvpx1.15"
+    local dependencies=""
+
+    info "Checking QtWebEngine shared library dependencies..."
+
+    if [[ ! -f "$qt_library" ]]; then
+        error "QtWebEngine shared library was not found."
+        return 1
     fi
+
+    dependencies="$(ldd "$qt_library" 2>&1)"
+
+    if ! grep -Eq \
+        'libvpx\.so\.11[[:space:]]*=>[[:space:]]*not found' \
+        <<< "$dependencies"; then
+
+        success "No libvpx.so.11 compatibility fix required."
+        return 0
+    fi
+
+    warning "Missing shared library: libvpx.so.11"
+    warning "Detected a QtWebEngine/libvpx ABI incompatibility."
+
+    info "Installing legacy libvpx compatibility library..."
+
+    if command -v yay &>/dev/null; then
+        aur_helper="yay"
+    elif command -v paru &>/dev/null; then
+        aur_helper="paru"
+    fi
+
+    if [[ -n "$aur_helper" ]]; then
+        info "Using AUR helper: $aur_helper"
+
+        "$aur_helper" -S --needed "$compatibility_package"
+    else
+        warning "No supported AUR helper was found."
+        info "Building the compatibility package manually."
+
+        install_libvpx_from_aur
+    fi
+
+    info "Verifying libvpx compatibility fix..."
+
+    dependencies="$(ldd "$qt_library" 2>&1)"
+
+    if grep -Eq \
+        'libvpx\.so\.11[[:space:]]*=>[[:space:]]*not found' \
+        <<< "$dependencies"; then
+
+        error "The libvpx compatibility fix failed."
+        return 1
+    fi
+
+    success "libvpx.so.11 compatibility issue resolved."
 }
 
-install_dependencies_linux() {
-    # Check if gcc, clang, qt5-base, and qt5-webengine are installed
-    local packages=("gcc" "clang" "qt5-base" "qt5-webengine")
+install_libvpx_from_aur() {
+    local build_dir
+
+    sudo pacman -S --needed base-devel git
+
+    build_dir="$(mktemp -d "${WORK_DIR}/libvpx-build.XXXXXX")"
+
+    git clone \
+        https://aur.archlinux.org/libvpx1.15.git \
+        "$build_dir"
+
+    info "Review the AUR PKGBUILD before building."
+
+    cat "${build_dir}/PKGBUILD"
+
+    read -r -p "Build and install this package? [y/N]: " answer
+
+    case "${answer:-N}" in
+        [Yy]|[Yy][Ee][Ss])
+            (
+                cd "$build_dir"
+                makepkg -si
+            )
+            ;;
+        *)
+            error "Compatibility package installation cancelled."
+            return 1
+            ;;
+    esac
+}
+
+# ------------------------------------------------------------
+# Linux dependencies
+# ------------------------------------------------------------
+
+install_dependencies_arch() {
+    local packages=(
+        "python"
+        "python-pyqt5"
+        "python-pyqt5-sip"
+        "python-pyqt5-webengine"
+        "qt5-base"
+        "qt5-webengine"
+        "libvpx"
+        "wget"
+    )
+
     local missing_packages=()
+
+    info "Detected Arch Linux or Arch-based distribution."
+
     for pkg in "${packages[@]}"; do
-        if ! pacman -Qs "$pkg" &> /dev/null && ! dpkg -s "$pkg" &> /dev/null; then
+        if ! pacman -Q "$pkg" &>/dev/null; then
             missing_packages+=("$pkg")
         fi
     done
 
     if [[ ${#missing_packages[@]} -gt 0 ]]; then
-        echo "The following packages are missing: ${missing_packages[*]}"
-        echo "Do you want to install them?"
-        select yn in "Yes, using Homebrew" "Yes, using package manager" "No"; do
-            case $yn in
-                "Yes, using Homebrew")
-                    brew install "${missing_packages[@]}"
-                    break
-                    ;;
-                "Yes, using package manager")
-                    if [[ -f /etc/arch-release ]]; then
-                        sudo pacman -S "${missing_packages[@]}"
-                    elif [[ -f /etc/debian_version ]]; then
-                        sudo apt-get update && sudo apt-get install "${missing_packages[@]}"
-                    else
-                        echo "Error: Unsupported Linux distribution. Please install the required packages manually."
-                        exit 1
-                    fi
-                    break
-                    ;;
-                "No")
-                    echo "Exiting program."
-                    exit 1
-                    ;;
-                *)
-                    echo "Invalid option. Please choose a valid option."
-                    ;;
-            esac
-        done
+        info "Missing packages: ${missing_packages[*]}"
+
+        sudo pacman -Syu --needed "${missing_packages[@]}"
+    else
+        success "All required Arch Linux packages are installed."
+    fi
+
+    # Apply ABI compatibility fix only when required.
+    fix_libvpx_arch
+
+    PYTHON_BIN="/usr/bin/python3"
+}
+
+install_dependencies_debian() {
+    local packages=(
+        "python3"
+        "python3-pyqt5"
+        "python3-pyqt5.qtwebengine"
+        "wget"
+    )
+
+    local missing_packages=()
+
+    info "Detected Debian-based Linux distribution."
+
+    for pkg in "${packages[@]}"; do
+        if [[ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null)" \
+            != "install ok installed" ]]; then
+
+            missing_packages+=("$pkg")
+        fi
+    done
+
+    if [[ ${#missing_packages[@]} -gt 0 ]]; then
+        info "Missing packages: ${missing_packages[*]}"
+
+        sudo apt-get update
+        sudo apt-get install "${missing_packages[@]}"
+    else
+        success "All required Debian packages are installed."
+    fi
+
+    PYTHON_BIN="/usr/bin/python3"
+}
+
+install_dependencies_linux() {
+    if [[ -f /etc/arch-release ]]; then
+        install_dependencies_arch
+
+    elif [[ -f /etc/debian_version ]]; then
+        install_dependencies_debian
+
+    else
+        error "Unsupported Linux distribution."
+        error "Please install Python, PyQt5 and PyQtWebEngine manually."
+        exit 1
     fi
 }
+
+# ------------------------------------------------------------
+# macOS dependencies
+# ------------------------------------------------------------
+
+install_dependencies_macOS() {
+    check_homebrew_installation_macOS
+
+    info "Installing macOS dependencies..."
+
+    brew install python
+
+    local venv_dir="${HOME}/.local/share/novanav/venv"
+
+    mkdir -p "$(dirname "$venv_dir")"
+
+    "$(brew --prefix)/bin/python3" -m venv "$venv_dir"
+
+    "${venv_dir}/bin/python" -m pip install --upgrade pip
+
+    "${venv_dir}/bin/python" -m pip install \
+        PyQt5 \
+        PyQtWebEngine
+
+    PYTHON_BIN="${venv_dir}/bin/python"
+
+    success "macOS dependencies installed."
+}
+
+# ------------------------------------------------------------
+# Dependency validation
+# ------------------------------------------------------------
+
+validate_dependencies() {
+    info "Validating Python and QtWebEngine dependencies..."
+
+    if ! "$PYTHON_BIN" -c '
+from PyQt5.QtWebEngineWidgets import (
+    QWebEngineView,
+    QWebEngineProfile,
+    QWebEngineSettings
+)
+'; then
+        error "PyQt5/QtWebEngine dependency validation failed."
+        exit 1
+    fi
+
+    success "Python and QtWebEngine dependencies validated."
+}
+
+# ------------------------------------------------------------
+# Download and installation
+# ------------------------------------------------------------
 
 download_install() {
-    local pkgver="0.1.11"
-    local pkgname="novanav"
-    local url="https://github.com/felipealfonsog/NovaNav/archive/refs/tags/v.${pkgver}.tar.gz"
-    local filename="v.${pkgver}.tar.gz"
-    local src_dir="NovaNav-v.${pkgver}"
-    local bin_dir="/usr/local/bin"
-    local icon_dir="/usr/share/pixmaps"
-    local desktop_dir="/usr/share/applications"
+    local url="https://github.com/felipealfonsog/NovaNav/archive/refs/tags/v.${PKGVER}.tar.gz"
 
-    # Descargar fuente
-    wget -O "$filename" "$url"
+    local filename="${WORK_DIR}/v.${PKGVER}.tar.gz"
+    local src_dir="${WORK_DIR}/NovaNav-v.${PKGVER}"
+    local wrapper="${WORK_DIR}/novanav"
 
-    # Extraer fuente
-    tar xf "$filename"
+    info "Downloading NovaNav ${PKGVER}..."
 
-    # Instalar el script Python como ejecutable
-    sudo install -Dm755 "${src_dir}/src/python/novanav.py" "${bin_dir}/novanav.py"
+    if command -v wget &>/dev/null; then
+        wget -O "$filename" "$url"
+    else
+        curl -fL "$url" -o "$filename"
+    fi
 
-    # Crear wrapper bash ejecutable
-    echo '#!/bin/bash' > novanav
-    echo 'python3 /usr/local/bin/novanav.py "$@"' >> novanav
-    chmod +x novanav
-    sudo install -Dm755 novanav "${bin_dir}/novanav"
-    rm novanav
+    info "Extracting source files..."
 
-    # Instalar icono
-    sudo install -Dm644 "${src_dir}/src/nnav-iconlogo.png" "${icon_dir}/novanav.png"
+    tar -xf "$filename" -C "$WORK_DIR"
 
-    # Instalar archivo .desktop
-    sudo install -Dm644 "${src_dir}/src/novanav.desktop" "${desktop_dir}/novanav.desktop"
+    if [[ ! -f "${src_dir}/src/python/novanav.py" ]]; then
+        error "NovaNav Python source file was not found."
+        exit 1
+    fi
+
+    info "Installing NovaNav Python application..."
+
+    sudo install -Dm755 \
+        "${src_dir}/src/python/novanav.py" \
+        "${BIN_DIR}/novanav.py"
+
+    info "Creating executable launcher..."
+
+    printf '#!/usr/bin/env bash\nexec %q /usr/local/bin/novanav.py "$@"\n' \
+        "$PYTHON_BIN" > "$wrapper"
+
+    sudo install -Dm755 \
+        "$wrapper" \
+        "${BIN_DIR}/novanav"
+
+    if [[ "$(uname -s)" == "Linux" ]]; then
+        info "Installing application icon..."
+
+        sudo install -Dm644 \
+            "${src_dir}/src/nnav-iconlogo.png" \
+            "${ICON_DIR}/novanav.png"
+
+        info "Installing desktop launcher..."
+
+        sudo install -Dm644 \
+            "${src_dir}/src/novanav.desktop" \
+            "${DESKTOP_DIR}/novanav.desktop"
+
+        if command -v update-desktop-database &>/dev/null; then
+            sudo update-desktop-database "$DESKTOP_DIR" || true
+        fi
+    fi
+
+    success "NovaNav installed successfully."
 }
-}
+
+# ------------------------------------------------------------
+# PATH configuration
+# ------------------------------------------------------------
 
 configure_path() {
-    if [[ "$(uname)" == "Darwin" ]]; then
-        echo 'export PATH="/usr/local/bin:$PATH"' >> ~/.bash_profile
-        source ~/.bash_profile
-    else
-        if [[ -f ~/.bashrc ]]; then
-            echo 'export PATH="/usr/local/bin:$PATH"' >> ~/.bashrc
-            source ~/.bashrc
-        elif [[ -f ~/.bash_profile ]]; then
-            echo 'export PATH="/usr/local/bin:$PATH"' >> ~/.bash_profile
-            source ~/.bash_profile
-        else
-            echo 'export PATH="/usr/local/bin:$PATH"' >> ~/.profile
-            source ~/.profile
-        fi
+    if [[ ":${PATH}:" == *":${BIN_DIR}:"* ]]; then
+        return 0
     fi
+
+    local shell_config
+
+    case "$(basename "${SHELL:-bash}")" in
+        zsh)
+            shell_config="${HOME}/.zshrc"
+            ;;
+        bash)
+            if [[ "$(uname -s)" == "Darwin" ]]; then
+                shell_config="${HOME}/.bash_profile"
+            else
+                shell_config="${HOME}/.bashrc"
+            fi
+            ;;
+        *)
+            warning "Add ${BIN_DIR} to your shell PATH manually."
+            return 0
+            ;;
+    esac
+
+    touch "$shell_config"
+
+    local path_entry='export PATH="/usr/local/bin:$PATH"'
+
+    if ! grep -Fxq "$path_entry" "$shell_config"; then
+        printf '\n%s\n' "$path_entry" >> "$shell_config"
+    fi
+
+    export PATH="${BIN_DIR}:${PATH}"
+
+    success "PATH configured."
+    info "Open a new terminal to apply persistent PATH changes."
 }
 
-reload_shell() {
-    if [[ "$(uname)" == "Darwin" ]]; then
-        source ~/.bash_profile
-    elif [[ "$(uname)" == "Linux" ]]; then
-        if [[ -f /etc/arch-release || -f /etc/debian_version ]]; then
-            source ~/.bashrc
-        else
-            source ~/.bashrc
-        fi
-    fi
-}
+# ------------------------------------------------------------
+# Safe cleanup
+# ------------------------------------------------------------
 
 cleanup() {
-    # Clean up
-    cd ../..
-    rm -rf "NovaNav-v.${pkgver}" "$filename"
+    if [[ -n "${WORK_DIR:-}" && -d "$WORK_DIR" ]]; then
+        rm -rf -- "$WORK_DIR"
+    fi
 }
+
+# ------------------------------------------------------------
+# Main installer
+# ------------------------------------------------------------
 
 main() {
     welcome
+
+    check_root
     check_execute_permission
 
-    if [[ "$(uname)" == "Darwin" ]]; then
-        check_homebrew_installation_macOS
-    elif [[ "$(uname)" == "Linux" ]]; then
-        check_homebrew_installation_linux
-        install_dependencies_linux
-    fi
+    WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/novanav.XXXXXX")"
 
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    case "$(uname -s)" in
+        Darwin)
+            install_dependencies_macOS
+            ;;
+        Linux)
+            install_dependencies_linux
+            ;;
+        *)
+            error "Unsupported operating system."
+            exit 1
+            ;;
+    esac
+
+    validate_dependencies
     download_install
     configure_path
-    reload_shell
-    cleanup
 
-    echo "--------------------------------------------------------------------------------"
-    echo "You can now run the program by typing 'novanav' in the terminal on macOS."
-    echo "If you're using Arch Linux, Debian or any other distro, you can find NovaNav Browser in your program menu."
-    echo "--------------------------------------------------------------------------------"
+    echo
+    echo "------------------------------------------------------------"
+
+    success "NovaNav Browser ${PKGVER} installation completed."
+
+    echo
+    echo "Launch NovaNav using:"
+    echo
+    echo "    novanav"
+    echo
+
+    if [[ "$(uname -s)" == "Linux" ]]; then
+        echo "NovaNav is also available from your application menu."
+    fi
+
+    echo "------------------------------------------------------------"
 }
 
-main
+main "$@"
